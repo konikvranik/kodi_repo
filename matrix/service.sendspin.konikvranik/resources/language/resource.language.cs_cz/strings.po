@@ -1,0 +1,24 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "30001"
+msgstr "Sendspin server (ws://<ma-host>:8927/sendspin)"
+
+msgid "30002"
+msgstr "Jméno přehrávače v MA"
+
+msgid "30003"
+msgstr "ALSA device (prázdné = z nastavení Kodi)"
+
+msgid "30004"
+msgstr "PSK (prázdné = Sentinel/nepárovaný přístup)"
+
+msgid "30005"
+msgstr "Output delay ms (zpoždění za portem, např. soundbar)"
+
+msgid "30006"
+msgstr "SW hlasitost řízená z MA"
+
+msgid "30007"
+msgstr "Detailní log do kodi.log"

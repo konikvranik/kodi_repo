@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<settings version="2">
+    <setting id="server_url" type="string" label="30001" default="ws://192.168.0.221:8927/sendspin">
+        <control type="edit" format="string"/>
+    </setting>
+    <setting id="player_name" type="string" label="30002" default="Kodi">
+        <control type="edit" format="string"/>
+    </setting>
+    <setting id="audio_device" type="string" label="30003" default="">
+        <control type="edit" format="string"/>
+    </setting>
+    <setting id="psk" type="string" label="30004" default="">
+        <control type="edit" format="string"/>
+    </setting>
+    <setting id="output_delay_ms" type="string" label="30005" default="0">
+        <control type="edit" format="integer"/>
+    </setting>
+    <setting id="enable_volume" type="boolean" label="30006" default="true">
+        <control type="toggle"/>
+    </setting>
+    <setting id="verbose" type="boolean" label="30007" default="false">
+        <control type="toggle"/>
+    </setting>
+</settings>
