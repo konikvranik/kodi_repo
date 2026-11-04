@@ -18,9 +18,6 @@
     <setting id="enable_volume" type="boolean" label="30006" default="true">
         <control type="toggle"/>
     </setting>
-    <setting id="verbose" type="boolean" label="30007" default="false">
-        <control type="toggle"/>
-    </setting>
     <setting id="lyrics_offset_ms" type="string" label="30008" default="750">
         <control type="edit" format="integer"/>
     </setting>

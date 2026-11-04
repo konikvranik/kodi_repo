@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from collections import deque
 
 from . import protocol
 from .protocol import BIN_AUDIO_CHUNK, BIN_JSON
@@ -56,6 +57,19 @@ class SendspinClient:
         self._psks.append(SENTINEL_PSK)
         self._persist_volume_cb = None  # fn(volume, muted) - perzistence
         self._mirror_feed_cb = None     # fn(server_ts_us, data) - mirror timeline
+        # audio engine bezi v SAMOSTATNEM PROCESU (audio_proc - GIL Kodi
+        # nesmi moct audio): chunky + time mereni + shifty posilame UDP
+        self._audio_feed_cb = None      # fn(server_ts_us, payload)
+        self._audio_time_cb = None      # fn(measurement, max_error, t4)
+        self._audio_shift_cb = None     # fn(delta_us)
+        self._audio_delay_cb = None     # fn(delay_ms)
+        self._audio_flush_cb = None     # fn(from_ts) - zahodit frontu
+        self._audio_reset_cb = None     # fn() - stream/start boundary
+        # mirror feed BEZI VE VLASTNIM VLAKNE (bounded fronta, drop-oldest):
+        # reader nesmi nikdy cekat na mirror (lock/GIL) - zpozdeni chunku
+        # by pozadlo MA TCP backpressure a stall celeho membera. Mirror je
+        # jen vizualizer - drop/posun na nem nevadi, audio jede direct.
+        self._mirror_feed_q: deque = deque(maxlen=64)
         self._available_override: bool | None = None  # external media preemption
         self._identity = Identity.load_or_create(identity_dir)
         self._output_delay_ms = output_delay_ms
@@ -69,6 +83,12 @@ class SendspinClient:
         self._queue_lock = threading.Lock()
         self._queue_bytes = 0
         self._send_lock = threading.Lock()
+        # watchdog: cas posledniho prijateho chunku (stall detekce v bridge)
+        self.last_chunk_at = 0.0
+        # re-anchor playout mapovani (us) - referencni klient dela pri
+        # upstream skoku clear()+re-anchor na prichozi stream; my posunujeme
+        # mapped cas, aby chunky po skoku hraly od "tez" (skupina bezi dal)
+        self._timeline_shift_us = 0
 
 
         self._channel: NoiseChannel | None = None
@@ -90,6 +110,8 @@ class SendspinClient:
 
     def start(self) -> None:
         threading.Thread(target=self._run_loop, name="sendspin-run",
+                         daemon=True).start()
+        threading.Thread(target=self._mirror_feeder, name="sendspin-mirror",
                          daemon=True).start()
 
     def stop(self) -> None:
@@ -136,22 +158,33 @@ class SendspinClient:
                 pass
         self._send_state()
 
-    def pop_audio(self) -> protocol.AudioChunk | None:
-        """Vezme nejstarsi chunk ve fronte (volá audio vlakno)."""
-        with self._queue_lock:
-            if not self._queue:
-                return None
-            chunk = self._queue.pop(0)
-            self._queue_bytes -= 13 + len(chunk.payload)
-            return chunk
+    def refresh_state(self) -> None:
+        """Znovu odesle client/state (available:true) - pozadost o
+        znovu-prijeti do skupiny po rorelu bez goodbye."""
+        self._send_state()
 
-    @property
-    def queue_bytes(self) -> int:
-        with self._queue_lock:
-            return self._queue_bytes
+    def force_reconnect(self) -> None:
+        """Vynuceny clean reconnect (watchdog po neuspesnych nudgzich):
+        zavre kanal, _run_loop pade normalne na teardown + reconnect."""
+        self._session_dead.set()
+        if self._channel is not None:
+            try:
+                self._channel.close()
+            except Exception:
+                pass
 
-    def filter_synchronized(self) -> bool:
-        return self._filter.is_synchronized
+    def adjust_output_delay(self, delay_ms: int) -> None:
+        """set_output_delay od serveru BEZ skoku v playbacku (reference:
+        gradual; delta -> timeline shift, playout zachovan). Clamp 0-5000."""
+        delay_ms = max(0, min(5000, int(delay_ms)))
+        delta_us = int(round((delay_ms - self._output_delay_ms) * 1000))
+        self._output_delay_ms = delay_ms
+        self._timeline_shift_us += delta_us
+        if self._audio_delay_cb is not None:
+            self._audio_delay_cb(delay_ms)
+        self._log("output delay: %d ms (delta %+d us -> timeline shift, "
+                  "playout zachovan)" % (delay_ms, delta_us))
+        self._send_state()
 
 
 
@@ -159,10 +192,12 @@ class SendspinClient:
         """Lokalni cas (monotonic µs), kdy ma zaznit prvni snimek chunku.
 
         Server timestamp je ve stejni domene jako time-sync (spec) - prime
-        mapovani Kalmanovym filtrem; odcita se output_delay (spec).
+        mapovani Kalmanovym filtrem; odcita se output_delay (spec) a pricita
+        timeline shift (re-anchor po upstream skoku / output-delay zmena).
         """
         return int(round(self._filter.compute_client_time(
-            server_ts_us - self._output_delay_ms * 1000)))
+            server_ts_us - self._output_delay_ms * 1000))) \
+            + self._timeline_shift_us
 
     # --- spojovaci smycka --------------------------------------------------
 
@@ -285,6 +320,12 @@ class SendspinClient:
                 self._log("time mereni: T1=%d T2=%d T3=%d T4=%d "
                           "(max_error=%d)" % (t1, t2, t3, t4, max_error))
             self._filter.update(measurement, max_error, t4)
+            if self._audio_time_cb is not None:
+                # audio proces ma VLASTNI kopii filtru (mapovani playout)
+                try:
+                    self._audio_time_cb(measurement, max_error, t4)
+                except Exception:
+                    pass
             with st.lock:
                 st.time_results += 1
             self._maybe_become_available()
@@ -308,7 +349,7 @@ class SendspinClient:
                     self._queue_bytes = 0
                 if self.on_stream_end is not None:
                     self.on_stream_end()
-            self._send_state(initial=True)
+            self._send_state()
             return
 
         if mtype == "server/hello":
@@ -334,29 +375,64 @@ class SendspinClient:
 
         if mtype == "server/command":
             player = payload.get("player")
-            if player and self.on_player_command is not None:
-                self.on_player_command(player.get("command"), player)
+            if player:
+                self._log("server command: %s" % json.dumps(player)[:160])
+                if self.on_player_command is not None:
+                    self.on_player_command(player.get("command"), player)
             return
 
         if mtype == "stream/start":
             fmt = payload.get("player")
             if fmt:
                 with st.lock:
+                    # in-place start (format update bez end/clear) POKRAČUJE
+                    # v timeline - spec roles/player/v1.md; reset anchoru jen
+                    # u cerstveho/restart streamu
+                    in_place = st.stream_active
                     st.stream_format = fmt
                     st.stream_active = True
-                self._log("stream start")
+                self._log("stream start%s"
+                          % (" (in-place)" if in_place else ""))
+                if not in_place and self._audio_reset_cb is not None:
+                    # boundary marker Z READER VLAKNA - musi jit V PORADI
+                    # feedu (bridge tick by zpozil reset o sekundy a sekvence
+                    # by zahodila zacatek noveho streamu -> 29 s vynechano,
+                    # 4. 11. 17:52)
+                    try:
+                        self._audio_reset_cb()
+                    except Exception:
+                        pass
                 if self.on_stream_start is not None:
-                    self.on_stream_start(fmt)
+                    self.on_stream_start(fmt, in_place)
             return
 
         if mtype == "stream/clear":
+            from_ts = payload.get("from_timestamp")
+            self._log("stream clear%s (seek/re-sync serveru)"
+                      % (" from=%s" % from_ts if from_ts else ""))
             with self._queue_lock:
-                self._queue.clear()
-                self._queue_bytes = 0
+                if from_ts:
+                    # spec: discard JEN chunky s ts >= from_timestamp,
+                    # drivejsi buffered chunky DOHRAJT bez preruseni
+                    self._queue = [c for c in self._queue
+                                   if c.server_ts_us < from_ts]
+                else:
+                    self._queue = []
+                self._queue_bytes = sum(13 + len(c.payload)
+                                        for c in self._queue)
+            # MA zásobuje player desítky sekund dopředu (mereno 28 s /
+            # 1107 chunku) - bez flushu by seek dorazil az po odahrani
+            # celého starého backlogu ("pořád hraje původní", 4. 11.)
+            if self._audio_flush_cb is not None:
+                try:
+                    self._audio_flush_cb(from_ts)
+                except Exception:
+                    pass
             # stream zustava aktivni (seek/skok na dalsi track)
             return
 
         if mtype == "stream/end":
+            self._log("stream end")
             with self._queue_lock:
                 self._queue.clear()
                 self._queue_bytes = 0
@@ -433,20 +509,29 @@ class SendspinClient:
     def _map_server_to_local(self, server_us: int) -> float:
         return self._filter.compute_client_time(server_us)
 
-    def map_local_to_server(self, local_us: int) -> int:
-        return self._filter.compute_server_time(local_us)
-
     # --- audio fronta ---------------------------------------------------------
 
     def _on_audio(self, body: bytes) -> None:
         chunk = protocol.parse_audio_chunk(body)
         if chunk is None:
             raise NoiseError("zkraceny audio chunk")
-        if self._mirror_feed_cb is not None and self.state.stream_active:
-            try:
-                self._mirror_feed_cb(chunk.server_ts_us, chunk.payload)
-            except Exception:
-                pass
+        self.last_chunk_at = time.monotonic()
+        # audio feed: NEBLOKUJICI UDP do audio procesu (engine mimo GIL
+        # Kodi); mirror feed do fronty (vlastni vlakno, drop-oldest).
+        # Legacy lokalni queue JEN kdyz proces neni (fallback) - jinak
+        # nikdo nekonzumuje => "buffer plny" spam + zbytecna prace (GIL)
+        if self.state.stream_active:
+            if self._audio_feed_cb is not None:
+                try:
+                    self._audio_feed_cb(chunk.server_ts_us, chunk.payload)
+                except Exception:
+                    pass
+            else:
+                with self._queue_lock:
+                    self._queue.append(chunk)
+                    self._queue_bytes += 13 + len(chunk.payload)
+            self._mirror_feed_q.append((chunk.server_ts_us, chunk.payload))
+            return
 
         capacity = protocol.DEFAULT_BUFFER_CAPACITY
         with self._queue_lock:
@@ -456,6 +541,23 @@ class SendspinClient:
                 old = self._queue.pop(0)
                 self._queue_bytes -= 13 + len(old.payload)
                 self._log("buffer plny, zahazuji stary chunk")
+
+    def _mirror_feeder(self) -> None:
+        """Konzuje mirror frontu ve vlastnim vlakne - z pomaleho/zaseknuteho
+        mirroru trpi jen vizualizer (drop-oldest), nikdy reader ani audio."""
+        while not self._stop.is_set():
+            try:
+                ts, data = self._mirror_feed_q.popleft()
+            except IndexError:
+                time.sleep(0.02)
+                continue
+            cb = self._mirror_feed_cb
+            if cb is None:
+                continue
+            try:
+                cb(ts, data)
+            except Exception:
+                pass
 
     # --- dostupnost ----------------------------------------------------------
 
@@ -472,7 +574,7 @@ class SendspinClient:
         if self._on_ready is not None:
             self._on_ready()
 
-    def _send_state(self, initial: bool = False) -> None:
+    def _send_state(self) -> None:
         ch = self._channel
         if ch is None:
             return

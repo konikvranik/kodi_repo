@@ -35,13 +35,11 @@ class DummyDirector:
     FALLBACK_NORMAL_DEVICE = ("ALSA:sysdefault:CARD=vc4hdmi0"
                               "|vc4-hdmi-0 (vc4hdmi0)")
 
-    def __init__(self, addon_path: str, log=None, start_lead_ms: int = 250,
+    def __init__(self, log=None,
                  normal_device: str | None = None,
                  storage_dir: str | None = None,
                  lyrics_offset_ms: int = 750):
-        self._loop_file = os.path.join(addon_path, "resources", "dummy-loop.mp3")
         self._log = log or (lambda msg: None)
-        self._start_lead_ms = start_lead_ms
         # lyrics posun: dummy pozice bezi o tolik VEDLE ode song pozice,
         # aby CU LRC Lyrics zobrazovala radky driv (pipeline latenci + lidska
         # prefernce "text driv nez zvuk")
@@ -56,6 +54,20 @@ class DummyDirector:
         self._last_tag = None
         self._tagged_play = False   # True, kdyz dummy bezi s realnymi tagy
         self.mirror_url = "http://127.0.0.1:8377/audio.wav"
+        # Kodi cte mirror pres KLASICKE curl (CCurlFile+CFileCache). Zkusili
+        # jsme inputstream.ffmpegdirect (0.3.40-43) - byl katastrofa: seek
+        # trval 15-55 s (15 s neaktivita + re-buffer, 4. 11. 15:23), seekTime
+        # drzel GIL, reader hladovel, MA stall chunku -> mrtve audio. Plain
+        # curl seeky levne (zdravy stav 0.3.37 "zvuk, vizu i lyrics OK");
+        # problemy CCurlFile (Stat timeout, range not delivered) uz resi
+        # mirror smlouva (mirror.py hlavicka).
+
+    def _dummy_li(self, title: str = "", artist: str = "",
+                  album: str = "", duration_ms: int = 0):
+        """ListItem na dummy stream - tags (plain curl, zadny inputstream)."""
+        li = xbmcgui.ListItem(path=self.mirror_url)
+        self._tag_listitem(li, title, artist, album, duration_ms)
+        return li
 
     def _resolve_normal_device(self, candidate: str | None) -> str:
         if candidate and "hw:Dummy" not in candidate:
@@ -157,8 +169,7 @@ class DummyDirector:
             self._restore_device()
             return False
 
-        li = xbmcgui.ListItem(path=self.mirror_url)
-        self._tag_listitem(li, title, artist, album, duration_ms)
+        li = self._dummy_li(title, artist, album, duration_ms)
         player.play(self.mirror_url, li)
         self._jsonrpc("Player.SetRepeat", {"playerid": 0, "repeat": "cycle"})
         self._tag_current(title, artist, album, duration_ms)
@@ -206,8 +217,7 @@ class DummyDirector:
         """
         if not self._active:
             return
-        li = xbmcgui.ListItem(path=self.mirror_url)
-        self._tag_listitem(li, title, artist, album, duration_ms)
+        li = self._dummy_li(title, artist, album, duration_ms)
         player = xbmc.Player()
         player.play(self.mirror_url, li)
         self._jsonrpc("Player.SetRepeat", {"playerid": 0, "repeat": "cycle"})
@@ -243,6 +253,54 @@ class DummyDirector:
         if key != self._last_tag:
             self._tag_current(title, artist, album, duration_ms)
             self._last_tag = key
+
+    def reopen(self) -> None:
+        """Znovu otevre dummy stream (po re-anchoru - gen++ zavre spojeni,
+        PAPlayer uvidi EOF = "Stream Finished" = item end = vizualizer
+        zmizi). Tagy z _last_tag - jinak OSD/CU LRC ztrati metadata."""
+        if not self._active:
+            return
+        player = xbmc.Player()
+        last = self._last_tag or ("", "", 0)
+        li = self._dummy_li(last[0], last[1], "", last[2])
+        player.play(self.mirror_url, li)
+        self._jsonrpc("Player.SetRepeat", {"playerid": 0, "repeat": "cycle"})
+        self._wait_playing(player, timeout=3.0)
+        self._tag_current(last[0], last[1], "", last[2])
+        self._open_visualisation()
+        self._log("dummy reopen po re-anchoru")
+
+    @staticmethod
+    def _wait_playing(player, timeout: float) -> bool:
+        """Ceka, az Kodi fakt prehrava audio (isPlayingAudio). timeout=0
+        = jednorazovy dotaz bez cekani."""
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                if player.isPlayingAudio():
+                    return True
+            except Exception:
+                pass
+            if timeout <= 0 or time.monotonic() >= deadline:
+                return False
+            time.sleep(0.2)
+
+    @staticmethod
+    def _open_visualisation() -> bool:
+        """Otevre fullscreen vizualizer. Aktivace REFUSED, kdyz je nad
+        nim modalni dialog (VideoInfoScanner apod.) - zavrit dialogy a
+        zkusit znovu."""
+        cond = "Window.IsVisible(%d)" % WINDOW_VISUALISATION
+        for _ in range(3):
+            xbmc.executebuiltin("ActivateWindow(%d)" % WINDOW_VISUALISATION)
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline:
+                if xbmc.getCondVisibility(cond):
+                    return True
+                time.sleep(0.1)
+            xbmc.executebuiltin("Dialog.Close(all,true)")
+            time.sleep(0.3)
+        return False
 
     def sync_position(self, position_ms: int) -> None:
         """Dosad pozici dummy na pozici skladby (po seeku ze serveru).
@@ -288,7 +346,9 @@ class DummyDirector:
     def _tag_current(self, title, artist, album, duration_ms):
         if not title and not artist:
             return
-        li = xbmcgui.ListItem(path=self._loop_file)
+        # path neni dulezita (updateInfoTag razi tagy do BEZICIHO itemu) -
+        # drive tu byl legacy dummy-loop.mp3 (dnes ani neexistuje)
+        li = xbmcgui.ListItem(path=self.mirror_url)
         self._tag_listitem(li, title, artist, album, duration_ms)
         try:
             xbmc.Player().updateInfoTag(li)

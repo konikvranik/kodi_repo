@@ -20,9 +20,6 @@ msgstr "Output delay ms (delay behind port, e.g. soundbar)"
 msgid "30006"
 msgstr "SW volume controlled from MA"
 
-msgid "30007"
-msgstr "Verbose log to kodi.log"
-
 msgid "30008"
 msgstr "Lyrics offset ms (lyrics that much earlier)"
 

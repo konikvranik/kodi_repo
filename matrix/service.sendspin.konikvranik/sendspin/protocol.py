@@ -41,7 +41,9 @@ def client_hello(name: str, *, output_delay_ms: int, volume_supported: bool,
             "device_info": {
                 "product_name": "Kodi",
                 "manufacturer": "konikvranik",
-                "software_version": PROTOCOL_VERSION,
+                # spec: STRING (MA loguje "integer instead of a string",
+                # non-compliant warning na kazdem pripojeni)
+                "software_version": str(PROTOCOL_VERSION),
             },
             "supported_roles": ["player@v1", "metadata@v1", "controller@v1"],
             "player@v1_support": {
@@ -87,14 +89,6 @@ def controller_command(command: str, **kwargs) -> dict:
     return {"type": "client/command", "payload": {"controller": payload}}
 
 
-def client_goodbye(reason: str) -> dict:
-    return {"type": "client/goodbye", "payload": {"reason": reason}}
-
-
-def client_leave() -> dict:
-    return {"type": "client/leave", "payload": {}}
-
-
 class AudioChunk:
     __slots__ = ("server_ts_us", "send_ahead_us", "payload")
 
@@ -123,21 +117,3 @@ def parse_audio_chunk(body: bytes) -> AudioChunk | None:
     # = unpack chce presne 12)
     ts, ahead = struct.unpack(">qI", body[:12])
     return AudioChunk(ts, ahead, body[12:])
-
-
-class VisualizerFrame:
-    __slots__ = ("vtype", "server_ts_us", "data")
-
-    def __init__(self, vtype: int, server_ts_us: int, data: bytes):
-        self.vtype = vtype
-        self.server_ts_us = server_ts_us
-        self.data = data
-
-
-def parse_visualizer(body: bytes) -> VisualizerFrame | None:
-    """[16-23][timestamp be i64][data]; data dle typu (uint16 BE poli)."""
-    if len(body) < 9:
-        return None
-    vtype = body[0]
-    (ts,) = struct.unpack(">q", body[:9][1:])
-    return VisualizerFrame(vtype, ts, body[9:])
