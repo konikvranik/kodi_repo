@@ -22,10 +22,14 @@ TIME_BURST_INTERVAL_S = 7.0
 TIME_BURST_TIMEOUT_S = 2.0
 RECONNECT_MIN_S = 1.0
 RECONNECT_MAX_S = 60.0
-# Mirror edge vede playout o tolik (Kodi cache headroom + poll clamp
-# target = MA pos + lyrics_offset se vejde pod edge - viz bridge
-# _clamp_seek_ms). Feed drzi chunk, dokud neni plan (mirror pacing).
-MIRROR_LEAD_MARGIN_US = 2_000_000
+# Mirror edge vede playout o tolik (vizu stall protection: MA member
+# stall 6-26 s - audio preziva diky 28 s lead bufferu, vizu vyzaduje
+# stejne hluboky cache margin; Kodi Time jde i tak 1x -> lyrics nezmena).
+# Zaroven post-seek resume: lead <= margin se uvolni OKAMZITE (vizu
+# navazuje hned). Poll clamp target (MA pos + lyrics_offset 0.75 s)
+# se pod edge = MA pos + margin vejde vzdy - viz bridge _clamp_seek_ms.
+# Feed drzi chunk, dokud neni plan (mirror pacing).
+MIRROR_LEAD_MARGIN_US = 30_000_000
 
 
 def now_us() -> int:

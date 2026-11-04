@@ -790,14 +790,21 @@ class MaBridge(xbmc.Monitor):
         """Seek target NESMI skoncit pred hranou dat - edge i Kodi bezi
         oba 1x, takze by hranu nikdy nedohonil a vizu by cistila ticho
         (4. 11. 13:35: seek 152.1 s vs edge 150.7 s = nahoda podle
-        aktualniho leadu MA). Target <= edge - lyrics_offset - 0.5 s."""
+        aktualniho leadu MA). Target <= edge - lyrics_offset - 0.5 s,
+        ALE NIKDY pod skutecnou MA pozici: kdyz je edge melky (MA flood
+        ~0.5 s pri zatizenem transcodu, 4. 11. 18:28), clamp na edge
+        prilepil dummy 1-2 s ZA MA -> lyrics pozde. Lepsi hladovet u
+        MA pozice (1x = stabilni) nez lyrics zpozdeni."""
         edge = self._mirror_edge_song_ms()
         if edge is None:
             return position_ms
-        limit = edge - self._director.lyrics_offset_ms - 500
+        off = self._director.lyrics_offset_ms
+        limit = edge - off - 500
+        floor = position_ms - off  # skutecna MA pozice targetu
+        limit = max(limit, floor)
         clamped = max(0, min(position_ms, limit))
         if clamped != position_ms:
-            # viditelnost doménove chyby (clamp 253.8 s -> 28.5 s =
+            # viditelnost doménové chyby (clamp 253.8 s -> 28.5 s =
             # dummy v jiné domene než MA, 4. 11. 15:38)
             self._log("clamp seek %.1f -> %.1f s (edge %.1f s)"
                       % (position_ms / 1000.0, clamped / 1000.0, edge / 1000.0))
