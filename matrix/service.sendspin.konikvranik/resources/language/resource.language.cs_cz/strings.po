@@ -22,3 +22,12 @@ msgstr "SW hlasitost řízená z MA"
 
 msgid "30007"
 msgstr "Detailní log do kodi.log"
+
+msgid "30008"
+msgstr "Lyrics offset ms (texty o tolik dříve)"
+
+msgid "30009"
+msgstr "Příkaz při startu streamu (EQ apod.)"
+
+msgid "30010"
+msgstr "Příkaz při startu videa v Kodi (EQ apod.)"

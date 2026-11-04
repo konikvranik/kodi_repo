@@ -37,10 +37,15 @@ class DummyDirector:
 
     def __init__(self, addon_path: str, log=None, start_lead_ms: int = 250,
                  normal_device: str | None = None,
-                 storage_dir: str | None = None):
+                 storage_dir: str | None = None,
+                 lyrics_offset_ms: int = 750):
         self._loop_file = os.path.join(addon_path, "resources", "dummy-loop.mp3")
         self._log = log or (lambda msg: None)
         self._start_lead_ms = start_lead_ms
+        # lyrics posun: dummy pozice bezi o tolik VEDLE ode song pozice,
+        # aby CU LRC Lyrics zobrazovala radky driv (pipeline latenci + lidska
+        # prefernce "text driv nez zvuk")
+        self.lyrics_offset_ms = max(0, int(lyrics_offset_ms))
         # referencni "normalni" audiodevice: persistovana hodnota ze zdraveho
         # stavu (addon_data soubor) - chraní pred poinstalcni smyckou, kdyz
         # guisettings pri startu service obsahuje stale Dummy
@@ -50,6 +55,7 @@ class DummyDirector:
         self._active = False
         self._last_tag = None
         self._tagged_play = False   # True, kdyz dummy bezi s realnymi tagy
+        self.mirror_url = "http://127.0.0.1:8377/audio.wav"
 
     def _resolve_normal_device(self, candidate: str | None) -> str:
         if candidate and "hw:Dummy" not in candidate:
@@ -126,20 +132,34 @@ class DummyDirector:
         except OSError:
             pass
 
+        # stale DUMMY == DUMMY by bylo no-op (AE by se neprepnul) - projit
+        # CYKLICKY pres normal: forced zmena -> AE re-init -> verifikace
+        if current == DUMMY_DEVICE:
+            self._log("stale dummy - cycle pres normal pro AE re-init")
+            self._jsonrpc("Settings.SetSettingValue",
+                          {"setting": "audiooutput.audiodevice",
+                           "value": self._normal_device})
+            if not self._wait_last_opened(
+                    self._alsa_dev_from_setting(self._normal_device),
+                    timeout=8.0):
+                self._log("AE se neprepnul na normal (cycle)")
+            else:
+                self._log("AE prepnut na normal (cycle mezikrok)")
+
         self._jsonrpc("Settings.SetSettingValue",
                       {"setting": "audiooutput.audiodevice", "value": DUMMY_DEVICE})
 
         # CEKAT, az AE fakt prepne na hw:Dummy,0 (posledni 'Opened device'
         # v kodi.log) - jinak play() raceuje s prepinanim sinku a dummy se
         # spusti na STARYM sinku = brutalni sum ze soundbaru (bug z 3.11.)
-        if not self._wait_dummy_sink(0, timeout=8.0):
+        if not self._wait_last_opened("hw:Dummy,0", timeout=8.0):
             self._log("AE se neprepnul na dummy - vracim nastaveni")
             self._restore_device()
             return False
 
-        li = xbmcgui.ListItem(path=self._loop_file)
+        li = xbmcgui.ListItem(path=self.mirror_url)
         self._tag_listitem(li, title, artist, album, duration_ms)
-        player.play(self._loop_file, li)
+        player.play(self.mirror_url, li)
         self._jsonrpc("Player.SetRepeat", {"playerid": 0, "repeat": "cycle"})
         self._tag_current(title, artist, album, duration_ms)
         xbmc.executebuiltin("ActivateWindow(%d)" % WINDOW_VISUALISATION)
@@ -186,15 +206,17 @@ class DummyDirector:
         """
         if not self._active:
             return
-        li = xbmcgui.ListItem(path=self._loop_file)
+        li = xbmcgui.ListItem(path=self.mirror_url)
         self._tag_listitem(li, title, artist, album, duration_ms)
         player = xbmc.Player()
-        player.play(self._loop_file, li)
+        player.play(self.mirror_url, li)
         self._jsonrpc("Player.SetRepeat", {"playerid": 0, "repeat": "cycle"})
         # play(path, li) nesebere tagy spolehlive na Kodi 21 - updateInfoTag
         # je dueprene do beziciho itemu (OSD + CU LRC Lyrics)
         time.sleep(0.3)
         self._tag_current(title, artist, album, duration_ms)
+        # restart playbacku shodi fullscreen vizualizer okno - vratit na nej
+        xbmc.executebuiltin("ActivateWindow(%d)" % WINDOW_VISUALISATION)
         self._tagged_play = True
         self._last_tag = (title, artist, duration_ms)
         self._log("dummy restart s tagy: %s - %s" % (artist, title))
@@ -214,7 +236,7 @@ class DummyDirector:
             return
         if restart:
             try:
-                if player.getPlayingFile() == self._loop_file:
+                if self.mirror_url in (player.getPlayingFile() or ""):
                     player.seekTime(0)
             except Exception:
                 pass
@@ -234,7 +256,7 @@ class DummyDirector:
         if not player.isPlaying() or player.isPlayingAudio() is False:
             return
         try:
-            target_s = max(0.0, position_ms / 1000.0)
+            target_s = max(0.0, (position_ms + self.lyrics_offset_ms) / 1000.0)
             if abs(player.getTime() - target_s) > 0.6:
                 self._log("dummy pozici dosazuji na %.1f s" % target_s)
                 player.seekTime(target_s)
@@ -243,7 +265,7 @@ class DummyDirector:
 
     def is_playing_dummy(self) -> bool:
         try:
-            return xbmc.Player().getPlayingFile() == self._loop_file
+            return self.mirror_url in (xbmc.Player().getPlayingFile() or "")
         except Exception:
             return False
 
@@ -295,13 +317,11 @@ class DummyDirector:
         except OSError:
             return 0
 
-    def _wait_dummy_sink(self, start_pos: int, timeout: float = 10.0) -> bool:
-        """Ceka, az bude POSLEDNI 'Opened device' v kodi.log = hw:Dummy,0.
+    def _wait_last_opened(self, device: str, timeout: float = 8.0) -> bool:
+        """Ceka, az bude POSLEDNI 'Opened device "X"' v kodi.log == device.
 
-        Kontroluje se posledni vyskyt (ne jen nove radky od markeru) -Umoznuje
-        i detekovat stav, kdy AE uz na dummy je (stale setting = zadna nova
-        log radka).
-        """
+        Kontroluje se posledni vyskyt (ne jen nove radky) - detekuje i stav,
+        kdy AE uz na danem zarizeni je (stale setting = zadna nova radka)."""
         pattern = re.compile(r'Opened device "([^"]+)"')
         deadline = time.monotonic() + timeout
         path = self._kodi_log_path()
@@ -312,9 +332,18 @@ class DummyDirector:
                     f.seek(max(0, size - 60000))
                     tail = f.read().decode("utf-8", "replace")
                 opened = pattern.findall(tail)
-                if opened and opened[-1] == "hw:Dummy,0":
+                if opened and opened[-1] == device:
                     return True
             except OSError:
                 pass
             time.sleep(0.3)
         return False
+
+    @staticmethod
+    def _alsa_dev_from_setting(value: str) -> str:
+        if not value or not value.startswith("ALSA:"):
+            return value or "default"
+        dev = value[5:]
+        if "|" in dev:
+            dev = dev.split("|", 1)[0]
+        return dev.strip()

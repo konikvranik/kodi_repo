@@ -55,6 +55,7 @@ class SendspinClient:
         self._psks = [psk] if psk else []
         self._psks.append(SENTINEL_PSK)
         self._persist_volume_cb = None  # fn(volume, muted) - perzistence
+        self._mirror_feed_cb = None     # fn(server_ts_us, data) - mirror timeline
         self._available_override: bool | None = None  # external media preemption
         self._identity = Identity.load_or_create(identity_dir)
         self._output_delay_ms = output_delay_ms
@@ -441,6 +442,11 @@ class SendspinClient:
         chunk = protocol.parse_audio_chunk(body)
         if chunk is None:
             raise NoiseError("zkraceny audio chunk")
+        if self._mirror_feed_cb is not None and self.state.stream_active:
+            try:
+                self._mirror_feed_cb(chunk.server_ts_us, chunk.payload)
+            except Exception:
+                pass
 
         capacity = protocol.DEFAULT_BUFFER_CAPACITY
         with self._queue_lock:

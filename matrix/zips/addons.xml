@@ -44,7 +44,7 @@
 		<platform>all</platform>
 		<license>GPL-3.0-or-later</license>
 	</extension>
-</addon><addon id="service.sendspin.konikvranik" name="Sendspin klient (Music Assistant)" version="0.2.0" provider-name="Petr Vraník">
+</addon><addon id="service.sendspin.konikvranik" name="Sendspin klient (Music Assistant)" version="0.3.1" provider-name="Petr Vraník">
     <requires>
         <import addon="xbmc.python" version="3.0.0" />
     </requires>

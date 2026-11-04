@@ -85,6 +85,7 @@ class AlsaOutput:
         self._running = False
         self._lock = threading.Lock()
         self._close_lock = threading.Lock()
+        self._mirror = None  # PCMMirror - zrcadleni audia pro Kodi dummy
         # cilova amplituda dle volume/mute; gain se rampuje od current
         self._target_gain = 1.0
         self._gain = 1.0
@@ -105,6 +106,9 @@ class AlsaOutput:
 
     def stream_ended(self) -> None:
         self._active = False
+
+    def attach_mirror(self, mirror) -> None:
+        self._mirror = mirror
 
     def close_sync(self, timeout: float = 2.0) -> None:
         """Signal stop + CEKANI, az engine thread SAM zavre device.
@@ -213,7 +217,7 @@ class AlsaOutput:
             if chunk is None:
                 time.sleep(0.01)
                 idle += 0.01
-                if idle > 5.0:
+                if idle > 0.5:
                     # server nic neposi - udrzime device napucene silenim,
                     # aby start dalsiho chunku byl bez underrunu
                     self._write_silence(WRITE_SLICE_FRAMES)
@@ -245,7 +249,8 @@ class AlsaOutput:
                           % (silence_us, mapped, boundary, chunk.server_ts_us,
                              self._client._filter.offset))
                 return
-            self._log("lead %d us - dosileni" % silence_us)
+            if silence_us > 50_000:
+                self._log("lead %d us - dosileni" % silence_us)
             frames = min(int(silence_us * RATE // 1_000_000), 48000 * 5)
             self._write_silence(frames)
         elif mapped < boundary - SNAP_US:
@@ -320,6 +325,10 @@ class AlsaOutput:
             slice_bytes = payload[pos:pos + n]
             pos += n
             slice_frames = n // BYTES_PER_FRAME
+            if self._mirror is not None:
+                self._mirror.feed_timeline(
+                    self._client.map_local_to_server(time.monotonic_ns()
+                                                     // 1000), slice_bytes)
             if gain != target:
                 new_gain = gain + (target - gain) * (slice_frames / self.RAMP_FRAMES)
                 # presahlo cil -> dosazeno
@@ -360,4 +369,9 @@ class AlsaOutput:
         while frames > 0 and self._running and self._active:
             n = min(frames, WRITE_SLICE_FRAMES)
             self._write_blocking(silence[:n * BYTES_PER_FRAME])
+            if self._mirror is not None:
+                self._mirror.feed_timeline(
+                    self._client.map_local_to_server(time.monotonic_ns()
+                                                     // 1000),
+                    silence[:n * BYTES_PER_FRAME])
             frames -= n

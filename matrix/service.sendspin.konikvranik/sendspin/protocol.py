@@ -18,8 +18,11 @@ BIN_VISUALIZER_BASE = 16
 
 # casove konstanty klienta (us); server je bere jako hint
 DEFAULT_BUFFER_CAPACITY = 16 * 1024 * 1024
-DEFAULT_REQUIRED_LEAD_MS = 800
-DEFAULT_MIN_BUFFER_MS = 300
+DEFAULT_REQUIRED_LEAD_MS = 2000
+# min_buffer 1500 ms: mirror stream servíruje i BUDOUCÍ audio (lyrics
+# offset 750 ms + rezerva), takze production hrana mirroru musi bejt
+# dost daleko pred playoutem
+DEFAULT_MIN_BUFFER_MS = 1500
 
 
 def client_hello(name: str, *, output_delay_ms: int, volume_supported: bool,

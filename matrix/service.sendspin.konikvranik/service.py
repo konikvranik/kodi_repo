@@ -127,10 +127,18 @@ def main():
                             initial_volume=initial_volume,
                             log=log)
     client._persist_volume_cb = save_volume
+    from sendspin.mirror import PCMMirror  # noqa: PLC0415
+    mirror = PCMMirror(port=8377, log=log)
+    mirror.start()
     audio = AlsaOutput(device, client, log=log)
+    audio.attach_mirror(mirror)
     audio.apply_volume(initial_volume, False)
-    director = DummyDirector(ADDON_PATH, log=log, normal_device=device_raw)
-    bridge = MaBridge(client, director, audio, log=log)
+    director = DummyDirector(ADDON_PATH, log=log, normal_device=device_raw,
+                             storage_dir=identity_dir,
+                             lyrics_offset_ms=iget("lyrics_offset_ms", 750))
+    bridge = MaBridge(client, director, audio, mirror, log=log,
+                      stream_start_cmd=sget("stream_start_cmd"),
+                      video_start_cmd=sget("video_start_cmd"))
 
     client.start()
     log("spusteno")
@@ -140,6 +148,7 @@ def main():
     client.stop()
     audio.stop()
     director.end()
+    mirror.stop()
 
 
 def _jsonrpc_value(method, params):

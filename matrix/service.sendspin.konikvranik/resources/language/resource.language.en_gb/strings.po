@@ -22,3 +22,12 @@ msgstr "SW volume controlled from MA"
 
 msgid "30007"
 msgstr "Verbose log to kodi.log"
+
+msgid "30008"
+msgstr "Lyrics offset ms (lyrics that much earlier)"
+
+msgid "30009"
+msgstr "Command on stream start (EQ etc.)"
+
+msgid "30010"
+msgstr "Command on Kodi video start (EQ etc.)"

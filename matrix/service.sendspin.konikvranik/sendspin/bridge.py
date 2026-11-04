@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import queue
+import subprocess
 import time
 
 import xbmc
@@ -30,11 +31,13 @@ class MaBridge(xbmc.Monitor):
     VOLUME_TOLERANCE = 2   # mensi delta ignorujeme (zaokrouhlovani UI)
     STREAM_END_DELAY_S = 1.5  # odklad teardownu - MA dela end+start pri seeku
 
-    def __init__(self, client, director, audio, log=None):
+    def __init__(self, client, director, audio, mirror, log=None,
+                 stream_start_cmd="", video_start_cmd=""):
         super().__init__()
         self._client = client
         self._director = director
         self._audio = audio
+        self._mirror = mirror
         self._log = log or (lambda msg: None)
         self._actions: queue.Queue = queue.Queue()
         self._internal = False          # True pri programovanych operacich Kodi
@@ -45,6 +48,10 @@ class MaBridge(xbmc.Monitor):
         self._ignore_seek_until = 0.0
         self._ignore_play_until = 0.0   # okno vlastnich dummy play() volani
         self._pending_end_at: float | None = None
+        # externi hooky (viz _run_hook): prikaz se spusti fire-and-forget
+        self._stream_start_cmd = (stream_start_cmd or "").strip()
+        self._video_start_cmd = (video_start_cmd or "").strip()
+        self._video_was_playing = False  # edge detekce pro video_start_cmd
 
         client.on_metadata = self._cb_metadata
         client.on_group = self._cb_group
@@ -53,6 +60,7 @@ class MaBridge(xbmc.Monitor):
         client.on_stream_end = self._cb_stream_end
         client.on_player_command = self._cb_player_command
         client._on_disconnect = self._cb_disconnect
+        client._mirror_feed_cb = self._cb_mirror_feed
 
     # --- callbacky z reader vlakna - jen do fronty ----------------------------
 
@@ -81,6 +89,10 @@ class MaBridge(xbmc.Monitor):
     def _cb_player_command(self, command, payload):
         self._actions.put(("player_cmd", (command, payload)))
 
+    def _cb_mirror_feed(self, server_ts_us, data):
+        # reader vlakno -> mirror timeline feed (mirror ma vlastni lock)
+        self._mirror.feed_timeline(server_ts_us, data)
+
     # --- vstupni bod - vola service.py z hlavni smycky --------------------------
 
     def tick(self) -> None:
@@ -94,6 +106,7 @@ class MaBridge(xbmc.Monitor):
         self._poll_volume()
         self._poll_position()
         self._client.tick_metadata()
+        self._tick_video_hook()
         if self._client._available_override is False \
                 and not self._kodi_playing_anything():
             # media skoncila bez event handleru (Ended/Stopped prosel mimo,
@@ -105,6 +118,36 @@ class MaBridge(xbmc.Monitor):
             self._pending_end_at = None
             self._log("odlozeny teardown probehl (stream se nevrátil)")
             self._teardown()
+
+    # --- externi hooky -----------------------------------------------------------
+
+    def _run_hook(self, cmd: str, what: str) -> None:
+        """Spusti uzivatelsky prikaz z nastaveni addonu - fire-and-forget
+        (Popen, nove session, zadny blokujici cekani v Kodi vlakne).
+        Prazdny retezec = hook vypnuty. Chyby jen logujeme."""
+        if not cmd:
+            return
+        try:
+            subprocess.Popen(cmd, shell=True, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+            self._log("hook %s: '%s' spusten" % (what, cmd))
+        except Exception as exc:
+            self._log("hook %s selhal (%s): %s" % (what, cmd, exc))
+
+    def _tick_video_hook(self) -> None:
+        """Edge detekce prehravani VIDEA v Kodi (dummy wav je audio, vizualizer
+        take). Na nabezne hranu spusti video_start_cmd - pauza videa hranu
+        nedefinuje (isPlayingVideo zustava True), seek take ne. Urceno pro
+        externi automatizace (napr. EQ soundbaru na MOVIE pri filmu)."""
+        try:
+            playing = xbmc.Player().isPlayingVideo()
+        except Exception:
+            playing = False
+        if playing and not self._video_was_playing:
+            self._run_hook(self._video_start_cmd, "video_start")
+        self._video_was_playing = playing
 
     # --- akce -------------------------------------------------------------------
 
@@ -154,7 +197,9 @@ class MaBridge(xbmc.Monitor):
                                         view.get("duration_ms", 0),
                                         restart=bool(track_change))
         # lyrics timing: pri zmene tracku jednorazovy sync (kontinualne
-        # doladi _poll_position s async-event gurdem)
+        # doladi _poll_position s async-event gurdem). Mirror timeline se
+        # NERE-anchoruje (server timeline je kontinualni pres tracky; re-anchor
+        # by rozbil probihajici stream - base plati pro cely stream session).
         if track_change and self._director._active:
             self._ignore_seek_until = time.monotonic() + 1.0
             self._director.sync_position(view.get("position_ms", 0))
@@ -187,18 +232,30 @@ class MaBridge(xbmc.Monitor):
             # zachovat dummy stav (media info, pozice, lyrics)
             self._pending_end_at = None
             self._log("stream restart bez teardownu - dummy zustava")
+        else:
+            self._run_hook(self._stream_start_cmd, "stream_start")
         self._audio.stream_started(fmt)
         # audio engine startuje PARALELNE s handoverem - MA streamuje realtime,
         # cekani na handover by znamenalo zahodit vsechny chunky; engine umi
         # EBUSY retry, dokud Kodi AE neprepne na dummy a neuvolni device
         if not self._audio._running:
             self._audio.start()
-        self._ignore_play_until = time.monotonic() + 3.0
+        # okno musi pokryt i cekani begin() na AE prepnut (az 8 s) - dummy
+        # play() pak spusti OnPlay notifikaci naseho vlastniho mirror streamu
+        self._ignore_play_until = time.monotonic() + 15.0
         ok = self._director.begin(view.get("title", ""), view.get("artist", ""),
                                   view.get("album", ""),
                                   view.get("duration_ms", 0))
         if not ok:
             self._log("handover selhal - stream bez vizualizace")
+        # timeline kotva mirroru: pozice skladby v momente stream start
+        # (metadata snapshot) - dummy Time == pozice skladby
+        pos_ms = (view.get("position_ms", 0) or 0)
+        try:
+            self._mirror.set_timeline_base(
+                self._client.first_chunk_server_ts(), pos_ms)
+        except Exception:
+            pass
 
     def _do_disconnect(self):
         self._pending_end_at = None
@@ -234,6 +291,10 @@ class MaBridge(xbmc.Monitor):
         nedostupny dokud media hraji."""
         if self._internal or not self._director._active:
             return
+        # guard na vlastni dummy play() - OnPlay/Started eventy prijdou
+        # ASYNCHRONNE az po resetu _internal (okno nastavuje bridge)
+        if time.monotonic() < self._ignore_play_until:
+            return
         self._log("Kodi spustil realni media (%s) - pauza MA skupiny, "
                   "uvolnuji audio, client unavailable" % reason)
         self._internal = True
@@ -253,8 +314,11 @@ class MaBridge(xbmc.Monitor):
         try:
             if method != "Player.OnPlay" or not self._director._active:
                 return
-            if time.monotonic() < self._ignore_play_until:
-                return  # OnPlay naseho vlastniho dummy play()
+            now = time.monotonic()
+            if now < self._ignore_play_until \
+                    or now < self._ignore_seek_until \
+                    or now < self._ignore_stop_until:
+                return  # OnPlay naseho vlastniho play()/seeku/restartu
             if self._client._available_override is False:
                 return  # uz jsme preemptovani
             self._preempt_external_media("Player.OnPlay")
@@ -359,18 +423,30 @@ class MaBridge(xbmc.Monitor):
         if now - self._last_pos_sync < self.POSITION_SYNC_S:
             return
         self._last_pos_sync = now
-        # ZIVY vyextrapolovana pozice skladby (snapshot ze server/state je
+        # POZOR: po teardown director._active=False; is_playing_dummy na
+        # stopnutym playeru vraci POSLEDNI soubor -> bez active guardu by
+        # poll seekoval mrtvy player a shazoval preemption
+        if not self._director._active:
+            return
+        if not self._director.is_playing_dummy() \
+                or not xbmc.Player().isPlaying():
+            return
+        # ZIVA vyextrapolovana pozice skladby (snapshot ze server/state je
         # staticky mezi zpravami -> dummy by se porad seekoval zpet)
         view = self._client.metadata_view()
-        if view is None or not self._director.is_playing_dummy():
+        if view is None:
             return
         try:
             player = xbmc.Player()
             kodi_pos = player.getTime()
-            song_pos = view.get("position_ms", 0) / 1000.0
+            # + lyrics offset: dummy bezi pred songem, aby texty prisly driv
+            song_pos = (view.get("position_ms", 0)
+                        + self._director.lyrics_offset_ms) / 1000.0
             if abs(kodi_pos - song_pos) > self.POSITION_TOLERANCE_S:
-                # guard na async seek event (viz onPlayBackSeek)
-                self._ignore_seek_until = time.monotonic() + 1.0
+                # gurdy na async eventy (viz onPlayBackSeek/onNotification)
+                now2 = time.monotonic()
+                self._ignore_seek_until = now2 + 1.0
+                self._ignore_play_until = now2 + 1.0
                 self._internal = True
                 player.seekTime(max(0.0, song_pos))
                 self._internal = False
