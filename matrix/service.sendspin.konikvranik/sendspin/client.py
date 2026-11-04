@@ -22,6 +22,10 @@ TIME_BURST_INTERVAL_S = 7.0
 TIME_BURST_TIMEOUT_S = 2.0
 RECONNECT_MIN_S = 1.0
 RECONNECT_MAX_S = 60.0
+# Mirror edge vede playout o tolik (Kodi cache headroom + poll clamp
+# target = MA pos + lyrics_offset se vejde pod edge - viz bridge
+# _clamp_seek_ms). Feed drzi chunk, dokud neni plan (mirror pacing).
+MIRROR_LEAD_MARGIN_US = 2_000_000
 
 
 def now_us() -> int:
@@ -65,11 +69,12 @@ class SendspinClient:
         self._audio_delay_cb = None     # fn(delay_ms)
         self._audio_flush_cb = None     # fn(from_ts) - zahodit frontu
         self._audio_reset_cb = None     # fn() - stream/start boundary
-        # mirror feed BEZI VE VLASTNIM VLAKNE (bounded fronta, drop-oldest):
-        # reader nesmi nikdy cekat na mirror (lock/GIL) - zpozdeni chunku
-        # by pozadlo MA TCP backpressure a stall celeho membera. Mirror je
-        # jen vizualizer - drop/posun na nem nevadi, audio jede direct.
-        self._mirror_feed_q: deque = deque(maxlen=64)
+        # mirror feed BEZI VE VLASTNIM VLAKNE (bounded fronta + pacing v
+        # _mirror_feeder): reader nesmi nikdy cekat na mirror (lock/GIL) -
+        # zpozdeni chunku by pozadlo MA TCP backpressure a stall celeho
+        # membera. Fronta musi pojmout MA flood (~28-56 s; 25 ms chunky):
+        # 4096 = ~102 s, drop-oldest az nad to.
+        self._mirror_feed_q: deque = deque(maxlen=4096)
         self._available_override: bool | None = None  # external media preemption
         self._identity = Identity.load_or_create(identity_dir)
         self._output_delay_ms = output_delay_ms
@@ -544,20 +549,34 @@ class SendspinClient:
 
     def _mirror_feeder(self) -> None:
         """Konzuje mirror frontu ve vlastnim vlakne - z pomaleho/zaseknuteho
-        mirroru trpi jen vizualizer (drop-oldest), nikdy reader ani audio."""
+        mirroru trpi jen vizualizer (drop-oldest), nikdy reader ani audio.
+
+        PACING: chunk do ringu az MIRROR_LEAD_MARGIN_US pred jeho playoutem
+        (map_playout_local) - MA zaplavuje ~28 s dopredu a bez pacingu by
+        dummy hral flooded obsah OKAMZITE, zatimco audio ceka lead -> lyrics
+        o desitky sekund dopredu + poll seek churn (vizu vypadavala, 4. 11.).
+        Edge mirroru tak vede playout o margin (Kodi cache headroom + poll
+        clamp)."""
+        hold = None  # (ts, data) cekajici na svuj plan
         while not self._stop.is_set():
-            try:
-                ts, data = self._mirror_feed_q.popleft()
-            except IndexError:
-                time.sleep(0.02)
-                continue
+            if hold is None:
+                try:
+                    hold = self._mirror_feed_q.popleft()
+                except IndexError:
+                    time.sleep(0.02)
+                    continue
+            due = self.map_playout_local(hold[0]) - MIRROR_LEAD_MARGIN_US
+            wait_us = due - time.monotonic_ns() // 1000
+            if wait_us > 0:
+                time.sleep(min(wait_us, 50_000) / 1_000_000)
+                continue  # drz chunk, dokud neni cas ho do ringu pustit
             cb = self._mirror_feed_cb
-            if cb is None:
-                continue
-            try:
-                cb(ts, data)
-            except Exception:
-                pass
+            if cb is not None:
+                try:
+                    cb(hold[0], hold[1])
+                except Exception:
+                    pass
+            hold = None
 
     # --- dostupnost ----------------------------------------------------------
 
