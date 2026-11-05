@@ -1,0 +1,9 @@
+<settings version="2">
+  <setting id="services.devicename">Kodi-Test</setting>
+  <setting id="services.webserver" default="false">true</setting>
+  <setting id="services.webserverport">8080</setting>
+  <setting id="services.webserverusername">kodi</setting>
+  <setting id="services.webserverpassword">alphax</setting>
+  <setting id="audiooutput.audiodevice">ALSA:hw:Dummy|snd-dummy</setting>
+  <setting id="audiooutput.guisoundmode">0</setting>
+</settings>

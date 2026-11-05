@@ -1,0 +1,33 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "30001"
+msgstr "Sendspin server (ws://<ma-host>:8927/sendspin)"
+
+msgid "30002"
+msgstr "Player name in MA"
+
+msgid "30003"
+msgstr "ALSA device (empty = from Kodi settings)"
+
+msgid "30004"
+msgstr "PSK (empty = Sentinel/unpaired access)"
+
+msgid "30005"
+msgstr "Output delay ms (delay behind port, e.g. soundbar)"
+
+msgid "30006"
+msgstr "SW volume controlled from MA"
+
+msgid "30008"
+msgstr "Lyrics offset ms (lyrics that much earlier)"
+
+msgid "30009"
+msgstr "Command on stream start (EQ etc.)"
+
+msgid "30010"
+msgstr "Command on Kodi video start (EQ etc.)"
+
+msgid "30011"
+msgstr "Command on stream end"

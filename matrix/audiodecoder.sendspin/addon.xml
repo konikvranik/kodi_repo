@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<addon
+  id="audiodecoder.sendspin"
+  version="0.1.0"
+  name="Sendspin Audio Decoder"
+  provider-name="Petr Vraník">
+  <requires>
+    <import addon="xbmc.core" version="0.1.0"/>
+  </requires>
+  <extension point="kodi.audiodecoder" name="sendspin" library="audiodecoder.sendspin.so">
+    <support>
+      <!-- claim audio/wav: CodecFactory Step A (mimetype lookup) vybere nas
+           PRED VideoPlayerCodec/ffmpeg -> PAPlayer pulluje PCM primo z ringu.
+           extension=".wav" zaruci i claim na extension-based path. -->
+      <mimetype name="audio/wav" extension=".wav"/>
+    </support>
+  </extension>
+  <extension point="xbmc.addon.metadata">
+    <platform>linux</platform>
+    <license>GPL-3.0-or-later</license>
+    <source>local</source>
+    <summary lang="en_GB">Sendspin PCM ring decoder for PAPlayer</summary>
+    <description lang="en_GB">Feeds the Sendspin mirror ring (shared memory) directly into PAPlayer. SupportsFile guards the stub file, so normal wav playback is untouched.</description>
+  </extension>
+</addon>

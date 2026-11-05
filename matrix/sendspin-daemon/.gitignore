@@ -1,0 +1,7 @@
+# build artifacty
+docker/daemon/sendspin-daemon-x86_64
+/test/music/
+/test/ma-data/
+__pycache__/
+*.o
+test/.ma_token
