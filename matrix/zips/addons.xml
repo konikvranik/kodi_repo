@@ -1,6 +1,33 @@
 <?xml version='1.0' encoding='utf-8'?>
 <addons>
-	<addon id="service.cec.server" name="CEC TCP Server" version="0.0.1" provider-name="konikvranik">
+	<addon id="audiodecoder.sendspin" version="0.1.0" name="Sendspin Audio Decoder" provider-name="Petr Vraník">
+  <requires>
+    <import addon="xbmc.core" version="0.1.0" />
+  </requires>
+  <extension point="kodi.audiodecoder" name="sendspin" library="audiodecoder.sendspin.so">
+    <support>
+      
+      <mimetype name="audio/wav" extension=".wav" />
+    </support>
+  </extension>
+  <extension point="xbmc.addon.metadata">
+    <platform>linux</platform>
+    <license>GPL-3.0-or-later</license>
+    <source>local</source>
+    <summary lang="en_GB">Sendspin PCM ring decoder for PAPlayer</summary>
+    <description lang="en_GB">Feeds the Sendspin mirror ring (shared memory) directly into PAPlayer. SupportsFile guards the stub file, so normal wav playback is untouched.</description>
+  </extension>
+</addon><addon id="inputstream.sendspin" version="0.0.2" name="Sendspin Inputstream" provider-name="konikvranik">
+  <requires>
+    <import addon="xbmc.core" version="0.1.0" />
+  </requires>
+  <extension point="kodi.inputstream" protocols="sendspin" library="inputstream.sendspin.so" />
+  <extension point="xbmc.addon.metadata">
+    <summary lang="en_GB">Sendspin shared-memory ring inputstream</summary>
+    <description lang="en_GB">Reads the service.sendspin.konikvranik shared-memory PCM ring directly (no HTTP). Pair with service.sendspin.konikvranik.</description>
+    <platform>linux</platform>
+  </extension>
+</addon><addon id="service.cec.server" name="CEC TCP Server" version="0.0.1" provider-name="konikvranik">
 		<requires>
 			<import addon="xbmc.python" version="3.0.0" />
 		</requires>
@@ -44,19 +71,17 @@
 		<platform>all</platform>
 		<license>GPL-3.0-or-later</license>
 	</extension>
-</addon><addon id="service.sendspin.konikvranik" name="Sendspin klient (Music Assistant)" version="0.3.1" provider-name="Petr Vraník">
+</addon><addon id="service.sendspin.konikvranik" name="Sendspin klient (Music Assistant)" version="1.0.0" provider-name="Petr Vraník">
     <requires>
         <import addon="xbmc.python" version="3.0.0" />
     </requires>
     <extension point="xbmc.service" library="service.py" />
     <extension point="xbmc.addon.metadata">
-        <summary lang="cs">Sendspin klient pro Music Assistant s nativním Kodi UI</summary>
-        <description lang="cs">Multiroom přehrávání z Music Assistantu přes protokol Sendspin s přesnou synchronizací (±1 ms). Zvuk jde přímo na ALSA zařízení převzaté z nastavení Kodi, zatímco Kodi si během streamu "přehrává" dummy do snd-dummy - takže zůstává kompletně nativní rozhraní: fullscreen vizualizér podle vašeho nastavení, music OSD, ovládání z CEC dálkového i CU LRC Lyrics. Hlasitost skupiny z MA řídí zesílení samotného streamu (SW volume), hlasitost Kodi/AV zůstává netknutá. Vyžaduje python3-cryptography a modul snd-dummy (ansible role kiosk_kodi ho nahodí). Je určen pro aarch64 (zabudovaný audioop .so).</description>
-        <summary lang="en">Sendspin client for Music Assistant with native Kodi UI</summary>
-        <description lang="en">Multi-room playback from Music Assistant using the Sendspin protocol with accurate synchronization (+-1 ms). Audio goes directly to the ALSA device taken from Kodi settings while Kodi "plays" a dummy loop to snd-dummy, keeping the whole native UI: fullscreen visualizer per your settings, music OSD, CEC remote control and CU LRC Lyrics. MA group volume controls the stream gain (SW volume); Kodi/AV master volume stays untouched. Requires python3-cryptography and the snd-dummy module. Built for aarch64 (bundled audioop .so).</description>
-        <platform>linux</platform>
+        <summary lang="cs_cz">Sendspin klient pro Music Assistant (C++ engine)</summary>
+        <description lang="cs_cz">Sendspin klient v2: C++ daemon (sendspin-cpp referenční knihovna) hraje sync audio direct do ALSA a krmí shm ring pro Kodi PAPlayer (vizualizace/lyrics přes inputstream.sendspin). Tento addon je supervizor: nastavení, spawn a životní cyklus engine procesu. Vyžaduje doplněk inputstream.sendspin.[CR]Párování: po prvním spuštění vypište pairing token z logu do Music Assistant (Nastavení → Players → Sendspin → Přidat).</description>
+        <platform>linux-aarch64</platform>
         <license>GPL-3.0-or-later</license>
-        <source>https://github.com/konikvranik/kodi_repo</source>
+        <source>local</source>
         <assets>
             <icon>icon.png</icon>
         </assets>

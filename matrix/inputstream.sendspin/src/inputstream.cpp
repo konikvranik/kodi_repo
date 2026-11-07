@@ -147,6 +147,15 @@ public:
         return (int64_t)(std::floor(b / frame_bytes) * frame_bytes);
     }
 
+    // virt pozice ZA OCASEM o VIZU_MARGIN_MS - reader nejede presne na tail
+    // (tam strida data/pad-ticho a vizu cuká), ale o kousek zpet; 1x/1x
+    // konzumace margin udrzi, pads tak zustavaji jen pro starty/seeky
+    uint64_t margin_bytes() const {
+        unsigned fb = m_channels * (m_bits / 8);
+        if (fb == 0) fb = 4;
+        return (uint64_t)m_rate * fb * VIZU_MARGIN_MS / 1000;
+    }
+
     // virt pozice z (anchor, ring byte) - signed safe (anchor muze byt < 0)
     uint64_t VirtOf(int64_t a_bytes, uint64_t k) const {
         int64_t v = (int64_t)HEADER_BYTES + a_bytes + (int64_t)k;
@@ -158,10 +167,23 @@ public:
         std::lock_guard<std::mutex> lock(m_mutex);
         if (!m_ring.Attach()) return false;
         if (!ReadFormatAndCursor()) return false;
+        // DURATION FREEZE: delka se zamrzne PRI OPEN (1x za open) - header i
+        // LengthStream musi souhlasit s tim, co ffmpeg odecte pri Init, jinak
+        // jeho proporcni seek-fallback (size*time/total) strieli gigabajty
+        // mimo ring (45 min pad-ticha po seeku). Zmena v prubehu = zakazano.
+        {
+            uint64_t wpr;
+            int64_t anch;
+            uint64_t gn;
+            uint32_t ac;
+            if (m_ring.ReadHeader(wpr, anch, gn, ac))
+                std::memcpy(&m_dur_ms, m_ring.Header() + sendspin::H_DURATION_MS, 4);
+        }
         // live tail ve virtualnim prostoru (anchor + wp)
         m_header_pending = true;
         m_header_offset = 0;
-        m_virt_pos = VirtOf(AnchorBytes(), m_wp);
+        m_virt_pos = VirtOf(AnchorBytes(),
+                            m_wp > margin_bytes() ? m_wp - margin_bytes() : 0);
         kodi::Log(ADDON_LOG_INFO,
                   "sendspin ring open [%p] virt=%llu m_wp=%llu (gen=%llu wp=%llu rate=%u ch=%u bits=%u anchor=%lld ms)", (void*)this,
                   (unsigned long long)m_virt_pos, (unsigned long long)m_wp,
@@ -173,6 +195,7 @@ public:
     void Close() override {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_ring.Detach();
+        m_dur_ms = 0; // freeze plati jen po dobu tohoto open
         m_header_pending = true;
         m_header_offset = 0;
     }
@@ -181,31 +204,24 @@ public:
         std::lock_guard<std::mutex> lock(m_mutex);
         if (m_header_pending) {
             uint8_t wav[HEADER_BYTES];
-            uint32_t dur_ms = 0;
-            {
-                uint64_t wpr;
-                int64_t anch;
-                uint64_t gn;
-                uint32_t ac;
-                if (m_ring.ReadHeader(wpr, anch, gn, ac))
-                    std::memcpy(&dur_ms, m_ring.Header() + sendspin::H_DURATION_MS, 4);
-            }
-            BuildWavHeader(wav, m_rate, m_channels, m_bits, dur_ms);
+            // durace ZMRZLENA pri Open (viz Open) - header musi odpovidat
+            // tomu, co ffmpeg odecte; live zmena by rozbila jeho seek model
+            BuildWavHeader(wav, m_rate, m_channels, m_bits, m_dur_ms);
             unsigned n = std::min<unsigned>(bufferSize, HEADER_BYTES - m_header_offset);
             std::memcpy(buffer, wav + m_header_offset, n);
             m_header_offset += n;
             if (m_header_offset >= HEADER_BYTES) {
                 m_header_pending = false;
                 // po podani hlavicky navaz na live pozici v tracku
-                m_virt_pos = VirtOf(AnchorBytes(), m_wp);
+                m_virt_pos = VirtOf(AnchorBytes(),
+                                    m_wp > margin_bytes() ? m_wp - margin_bytes() : 0);
             }
-            kodi::Log(ADDON_LOG_INFO, "ReadStream header: %u B (off=%u, virt=%llu)", n, m_header_offset, (unsigned long long)m_virt_pos);
+            kodi::Log(ADDON_LOG_DEBUG, "ReadStream header: %u B (off=%u, virt=%llu)", n, m_header_offset, (unsigned long long)m_virt_pos);
             return (int)n;
         }
-        static int dbg_reads = 0;
-        if (dbg_reads < 3) {
-            dbg_reads++;
-            kodi::Log(ADDON_LOG_INFO, "ReadStream #%d [%p]: req=%u virt=%llu gen=%llu", dbg_reads, (void*)this,
+        if (m_dbg_reads < 3) {
+            m_dbg_reads++;
+            kodi::Log(ADDON_LOG_INFO, "ReadStream #%d [%p]: req=%u virt=%llu gen=%llu", m_dbg_reads, (void*)this,
                       bufferSize, (unsigned long long)m_virt_pos, (unsigned long long)m_gen);
         }
 
@@ -221,7 +237,7 @@ public:
             m_gen = gen;
             m_anchor = anchor;
             ReadFormatAndCursor();
-            kodi::Log(ADDON_LOG_INFO, "virt: reanchor (bez jumpu, anchor=%lld ms, wp=%llu)",
+            kodi::Log(ADDON_LOG_DEBUG, "virt: reanchor (bez jumpu, anchor=%lld ms, wp=%llu)",
                       (long long)(anchor / 1000), (unsigned long long)wp);
         }
         m_wp = wp;
@@ -240,23 +256,46 @@ public:
         }
         uint64_t k = (uint64_t)ring_k;
 
-        // NON-BLOCKING: kdyz zivy tail jeste nema data (k >= wp), vratime
-        // TICHO - NIKDY nesmime blokovat s drzenym addon mutexem (blokace
-        // znepristupni Player.Stop/Seek RPC -> glue stop selze -> Kodi dohraje
-        // buffered audio pres normalni device NAHLAS po pauze). Data od
-        // sync tasku dojdou za ~28 ms; Kodi AE konzumuje 1x, nic se nenateci.
+        // SELF-PACING: kdyz zivy tail jeste nema data (k >= wp), chvili CEKAME
+        // (max READ_WAIT_MS v 10 ms krocich; zmena generace = hned ven). Bez
+        // cekani AudioDecoder naplni svuj 2 s PCM buffer (90 % prefill = 1.8 s)
+        // pad-tichem za par ms -> Kodi cte ~2 s PRED slysitelnym audiem a vizu
+        // zatahuje sekundy za nim; korekce seek navic padem znecisti buffer
+        // (hlasite cukani). Cekani je OHRANICENE - zaden 35 s stall: addon
+        // mutex drzime max ~250 ms, Player.Stop/Seek RPC zustava responzivni.
         if (wp <= k) {
-            unsigned fb = m_channels * (m_bits / 8);
-            if (fb == 0) fb = 4;
-            unsigned n = std::min<unsigned>(bufferSize, fb * (m_rate / 20)); // 50 ms
-            n -= (n % fb);
-            if (n == 0) n = fb;
-            std::memset(buffer, 0, n);
-            static int dbg_pad = 0;
-            if (dbg_pad++ < 5)
-                kodi::Log(ADDON_LOG_INFO, "virt: pad-ticho (wp=%llu, k=%llu, %u B)",
-                          (unsigned long long)wp, (unsigned long long)k, n);
-            return (int)n;
+            const auto wait0 = std::chrono::steady_clock::now();
+            while (wp <= k) {
+                if (std::chrono::steady_clock::now() - wait0 >
+                    std::chrono::milliseconds(READ_WAIT_MS))
+                    break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                uint64_t wp2;
+                int64_t an2;
+                uint64_t gn2;
+                uint32_t ac2;
+                if (!m_ring.ReadHeader(wp2, an2, gn2, ac2)) break;
+                if (gn2 != gen) break; // reanchor: pad ted, dalsi read reanchoruje
+                wp = wp2;
+                anchor = an2;
+                act = ac2;
+            }
+            m_wp = wp;
+            m_anchor = anchor;
+            if (wp <= k) {
+                unsigned fb = m_channels * (m_bits / 8);
+                if (fb == 0) fb = 4;
+                unsigned n = std::min<unsigned>(bufferSize, fb * (m_rate / 20)); // 50 ms
+                n -= (n % fb);
+                if (n == 0) n = fb;
+                std::memset(buffer, 0, n);
+                if (m_dbg_pad < 5) {
+                    m_dbg_pad++;
+                    kodi::Log(ADDON_LOG_INFO, "virt: pad-ticho (wp=%llu, k=%llu, %u B)",
+                              (unsigned long long)wp, (unsigned long long)k, n);
+                }
+                return (int)n;
+            }
         }
 
         uint64_t available = wp - k;
@@ -264,7 +303,7 @@ public:
         if (k + ring_bytes <= wp) {
             k = wp - ring_bytes + sendspin::BYTES_PER_FRAME;
             m_virt_pos = VirtOf(a_bytes, k);
-            kodi::Log(ADDON_LOG_INFO, "virt: stall-skip -> k=%llu", (unsigned long long)k);
+            kodi::Log(ADDON_LOG_DEBUG, "virt: stall-skip -> k=%llu", (unsigned long long)k);
         }
         if (k >= wp) {
             unsigned fb = m_channels * (m_bits / 8);
@@ -291,8 +330,10 @@ public:
             copied += chunk;
         }
         m_virt_pos = VirtOf(a_bytes, k);
-        if (dbg_reads < 6)
+        if (m_dbg_adv < 5) {
+            m_dbg_adv++;
             kodi::Log(ADDON_LOG_INFO, "virt: read-advance -> %llu (+%u B)", (unsigned long long)m_virt_pos, n);
+        }
         return (int)n;
     }
 
@@ -309,6 +350,8 @@ public:
         uint32_t act;
         if (!m_ring.ReadHeader(wp, anchor, gen, act)) return -1;
         m_wp = wp;
+        m_anchor = anchor; // vzdy aktualni - seek i reanchor sdili zivy header
+        m_gen = gen;
         int64_t target = position;
         if (whence == SEEK_CUR) target = (int64_t)m_virt_pos + position;
         else if (whence == SEEK_END) target = (int64_t)WAV_FAKE_SIZE + position;
@@ -318,33 +361,32 @@ public:
             m_virt_pos = target;
             m_header_pending = true;
             m_header_offset = (unsigned)target;
-            kodi::Log(ADDON_LOG_INFO, "virt: header-seek -> %llu", (unsigned long long)m_virt_pos);
+            kodi::Log(ADDON_LOG_DEBUG, "virt: header-seek -> %llu", (unsigned long long)m_virt_pos);
             return m_virt_pos;
         }
         uint64_t k = (uint64_t)(target - HEADER_BYTES);
         unsigned frame_bytes = m_channels * (m_bits / 8);
         if (frame_bytes == 0) frame_bytes = 4;
+        // CLAMP na zivy range: cokoliv ZA ocasem (korekce s REFILL biasem,
+        // ffmpeg proporcni seek-fallback s gigabajtovymi targety) pristane na
+        // live tail - jinak by ctecí pozice mela miliony bajtu neexistujicich
+        // dat = dlouhe pad-ticho ve vizu ("vizu ticho po seeku")
+        if (k > m_wp) k = m_wp > margin_bytes() ? m_wp - margin_bytes() : 0;
         k -= (k % frame_bytes);
-        if (k > (uint64_t)WAV_FAKE_SIZE) k = (uint64_t)WAV_FAKE_SIZE;
-        m_virt_pos = HEADER_BYTES + k;
+        const int64_t a_bytes = AnchorBytes();
+        m_virt_pos = VirtOf(a_bytes, k > margin_bytes() ? k - margin_bytes() : 0);
         m_header_pending = false;
-        kodi::Log(ADDON_LOG_INFO, "SeekStream(whence=%d, pos=%lld) -> virt=%llu", whence, (long long)position, (unsigned long long)m_virt_pos);
+        kodi::Log(ADDON_LOG_DEBUG, "SeekStream(whence=%d, pos=%lld) -> virt=%llu", whence, (long long)position, (unsigned long long)m_virt_pos);
         return m_virt_pos;
     }
 
     int64_t LengthStream() override {
-        uint32_t dur_ms = 0;
-        {
-            uint64_t wpr;
-            int64_t anch;
-            uint64_t gn;
-            uint32_t ac;
-            if (m_ring.ReadHeader(wpr, anch, gn, ac))
-                std::memcpy(&dur_ms, m_ring.Header() + sendspin::H_DURATION_MS, 4);
-        }
-        if (dur_ms) {
+        // MUSI souhlasit s headerem dodanym pri Open (m_dur_ms) - ffmpeg si
+        // total spocital z headeru a proporcni seek-fallback deli Length/Total;
+        // rozpor = gigabajtove seeky mimo ring (pad-famine ve vizu)
+        if (m_dur_ms) {
             uint64_t fb = m_channels * (m_bits / 8);
-            uint64_t len = (uint64_t)m_rate * fb * dur_ms / 1000;
+            uint64_t len = (uint64_t)m_rate * fb * m_dur_ms / 1000;
             if (len > 0xFFFFFFF0ll) len = 0xFFFFFFF0ll;
             return (int64_t)len;
         }
@@ -390,14 +432,31 @@ public:
         if (frame_bytes == 0) frame_bytes = 4;
         const double bytes_per_us = (double)(rate * frame_bytes) / 1e6;
         if (bytes_per_us <= 0) return false;
+        uint64_t wp;
+        int64_t anchor;
+        uint64_t gen;
+        uint32_t act;
+        if (!m_ring.ReadHeader(wp, anchor, gen, act)) return false;
+        m_wp = wp;
+        m_anchor = anchor; // zivy header - race-immune vuci reanchoru
+        m_gen = gen;
         int64_t target_us = (int64_t)ms * 1000;
         int64_t song_byte = (int64_t)((double)target_us * bytes_per_us);
         song_byte -= (song_byte % frame_bytes);
         if (song_byte < 0) song_byte = 0;
-        if (song_byte > (int64_t)WAV_FAKE_SIZE) song_byte = (int64_t)WAV_FAKE_SIZE;
-        m_virt_pos = HEADER_BYTES + (uint64_t)song_byte;
+        const int64_t a_bytes = AnchorBytes();
+        // CLAMP na zivy range (viz SeekStream): korekce s REFILL biasem miri
+        // ~800 ms ZA tail (data teprve vzniknou) - pristat musi na live tail,
+        // jinak decoderuv 2 s buffer napadou pads a vizu cukne/zatichne
+        int64_t k = song_byte - a_bytes;
+        const int64_t mb = (int64_t)margin_bytes();
+        if (k > (int64_t)wp) k = (int64_t)wp - mb;
+        if (k < 0) k = 0;
+        k -= (k % (int64_t)frame_bytes);
+        const int64_t k_eff = k > mb ? k - mb : 0;
+        m_virt_pos = VirtOf(a_bytes, (uint64_t)k_eff);
         m_header_pending = false;
-        kodi::Log(ADDON_LOG_INFO, "PosTime %d -> virt=%llu", ms, (unsigned long long)m_virt_pos);
+        kodi::Log(ADDON_LOG_DEBUG, "PosTime %d -> virt=%llu", ms, (unsigned long long)m_virt_pos);
         return true;
     }
 
@@ -414,6 +473,13 @@ private:
 
     ShmRing m_ring;
     std::mutex m_mutex;
+    int m_dbg_reads = 0, m_dbg_adv = 0, m_dbg_pad = 0;
+    // ctecí pozice kousek ZA ocasem ringu. Se self-pacingem (cekani na data)
+    // staci malý margin - cekani resi tail-riding samo. 50 ms + AE buffer
+    // = vizu prakticky v realnem case, audio i lyrics nejsou ovlivneny.
+    static constexpr int64_t VIZU_MARGIN_MS = 50;
+    // self-pacing: max cekani na data tailu v ReadStream (ohnicene, RPC safe)
+    static constexpr int64_t READ_WAIT_MS = 250;
     static constexpr unsigned HEADER_BYTES = 44;
     uint64_t m_wp = 0;
     int64_t m_anchor = -1;
@@ -425,6 +491,7 @@ private:
     uint64_t m_virt_pos = 0;
     bool m_header_pending = true;
     unsigned m_header_offset = 0;
+    uint32_t m_dur_ms = 0; // delka ZAMRZENA pri Open (konzistence header/LengthStream)
 };
 
 } // namespace
