@@ -1,0 +1,42 @@
+# Test bench: MA 2.10.9 + Kodi (nas audiodecoder addon) + sendspin-daemon.
+# Bezdotykova integracni virtualizace - az vsechno funguje, test na kiosku.
+name: sendspin-test
+
+volumes:
+  ringshm: {}
+  kodiuserdata: {}
+
+services:
+  ma:
+    image: ghcr.io/music-assistant/server:2.10.9
+    container_name: sp-test-ma
+    ports:
+      - "18095:8095"  # MA web/API
+      - "18927:8927"  # Sendspin ws server
+    volumes:
+      - ./test/ma-data:/data
+      - ./test/music:/media/music:ro
+
+  kodi:
+    build: docker/kodi
+    container_name: sp-test-kodi
+    privileged: true
+    volumes:
+      - /dev/snd:/dev/snd
+      - ringshm:/dev/shm
+      - kodiuserdata:/home/kodi/.kodi/userdata
+    ports:
+      - "18080:8080"  # Kodi JSON-RPC
+
+  daemon:
+    build: docker/daemon
+    container_name: sp-test-daemon
+    privileged: true
+    volumes:
+      - /dev/snd:/dev/snd
+      - ringshm:/dev/shm
+      - kodiuserdata:/home/kodi/.kodi/userdata
+      - ./test/daemon-config:/config
+      - /tmp/sp-daemon/sendspin-daemon-x86_64:/usr/local/bin/sendspin-daemon:ro
+    depends_on:
+      - ma

@@ -1,0 +1,3 @@
+#KODIPROP:inputstream=inputstream.sendspin
+#KODIPROP:mimetype=audio/wav
+sendspin://ring.wav

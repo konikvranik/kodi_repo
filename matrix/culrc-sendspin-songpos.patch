@@ -1,0 +1,30 @@
+--- /home/kiosk/.kodi/addons/script.cu.lrclyrics/lib/gui.py.orig	2026-11-05 22:44:04.117739765 +0100
++++ /home/kiosk/.kodi/addons/script.cu.lrclyrics/lib/gui.py	2026-11-05 23:09:19.474742284 +0100
+@@ -523,11 +523,22 @@
+ #        self.lock.acquire()
+         #Maybe Kodi is not playing any media file
+         try:
+-            customtimer, starttime = self.function()
+-            if customtimer:
+-                cur_time = time.time() - starttime
+-            else:
+-                cur_time = xbmc.Player().getTime()
++            # sendspin: autenticka audible pozice od daemonu (/dev/shm, 20x/s).
++            # Kiosk Kodi (21.3 rpt) ignoruje Player.Seek pro audio (hodiny
++            # 0-based od open), takze xbmc.Player().getTime() je pro lyrics
++            # nepouzitelny po kazdem seeku. Soubor se pri pauze neprepisuje,
++            # pozice tedy korektne zamrza. Fallback = puvodni logika addonu.
++            try:
++                with open('/dev/shm/sendspin_songpos') as f:
++                    cur_time = float(f.read().strip())
++                if cur_time < 0:
++                    raise ValueError('inactive')
++            except Exception:
++                customtimer, starttime = self.function()
++                if customtimer:
++                    cur_time = time.time() - starttime
++                else:
++                    cur_time = xbmc.Player().getTime()
+             nums = self.text.size()
+             pos = self.text.getSelectedPosition()
+             if (cur_time < (self.pOverlay[pos][0] - self.syncadjust)):

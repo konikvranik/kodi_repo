@@ -1,0 +1,5 @@
+<playercorefactory>
+ <rules action="prepend">
+  <rule name="sendspin" protocols="sendspin" player="PAPlayer"/>
+ </rules>
+</playercorefactory>
