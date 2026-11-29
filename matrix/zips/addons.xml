@@ -1,5 +1,15 @@
 <?xml version='1.0' encoding='utf-8'?>
-<addons><addon id="service.cec.server" name="CEC TCP Server" version="1.0.0-α" provider-name="Petr Vraník">
+<addons><addon id="inputstream.sendspin" version="0.0.2" name="Sendspin Inputstream" provider-name="konikvranik">
+  <requires>
+    <import addon="xbmc.core" version="0.1.0" />
+  </requires>
+  <extension point="kodi.inputstream" protocols="sendspin" library="inputstream.sendspin.so" />
+  <extension point="xbmc.addon.metadata">
+    <summary lang="en_GB">Sendspin shared-memory ring inputstream</summary>
+    <description lang="en_GB">Reads the service.sendspin.konikvranik shared-memory PCM ring directly (no HTTP). Pair with service.sendspin.konikvranik.</description>
+    <platform>linux</platform>
+  </extension>
+</addon><addon id="service.cec.server" name="CEC TCP Server" version="1.0.0-α" provider-name="Petr Vraník">
 	<requires>
 		<import addon="xbmc.python" version="3.0.0" />
 	</requires>
@@ -43,4 +53,19 @@
 		<platform>all</platform>
 		<license>GPL-3.0-or-later</license>
 	</extension>
+</addon><addon id="service.sendspin.konikvranik" name="Sendspin klient (Music Assistant)" version="1.0.0" provider-name="Petr Vraník">
+    <requires>
+        <import addon="xbmc.python" version="3.0.0" />
+    </requires>
+    <extension point="xbmc.service" library="service.py" />
+    <extension point="xbmc.addon.metadata">
+        <summary lang="cs_cz">Sendspin klient pro Music Assistant (C++ engine)</summary>
+        <description lang="cs_cz">Sendspin klient v2: C++ daemon (sendspin-cpp referenční knihovna) hraje sync audio direct do ALSA a krmí shm ring pro Kodi PAPlayer (vizualizace/lyrics přes inputstream.sendspin). Tento addon je supervizor: nastavení, spawn a životní cyklus engine procesu. Vyžaduje doplněk inputstream.sendspin.[CR]Párování: po prvním spuštění vypište pairing token z logu do Music Assistant (Nastavení → Players → Sendspin → Přidat).</description>
+        <platform>linux-aarch64</platform>
+        <license>GPL-3.0-or-later</license>
+        <source>local</source>
+        <assets>
+            <icon>icon.png</icon>
+        </assets>
+    </extension>
 </addon></addons>

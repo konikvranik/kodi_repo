@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.12)
+project(inputstream.sendspin CXX)
+add_library(inputstream.sendspin SHARED src/inputstream.cpp)
+target_include_directories(inputstream.sendspin PRIVATE /usr/include/kodi src)
+find_package(Threads REQUIRED)
+target_link_libraries(inputstream.sendspin PRIVATE Threads::Threads)
+set_target_properties(inputstream.sendspin PROPERTIES PREFIX "")
