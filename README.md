@@ -7,8 +7,10 @@ Welcome to the official *konikvranik* [Kodi](https://kodi.tv) addon repository.
 | [`service.cec.server`](matrix/service.cec.server/) | Sends HDMI-CEC commands over a network to the CEC interface the Kodi instance is connected to. Based on the [pyCEC](/pyCEC) library. x86_64 only. |
 | [`service.micesink`](matrix/service.micesink/) | Miracast over Infrastructure screen sink — the kiosk advertises itself as a network display (`_display._tcp` via avahi) and plays the incoming stream in Kodi. |
 | [`service.nfo.sync`](matrix/service.nfo.sync/) | Event-driven `.nfo` sync: converts FULL Sonarr/Radarr `.nfo` files to identity form so Kodi scrapes fresh cs-CZ metadata online, repairs items without ratings and exports the library back to `.nfo`. |
+| [`service.sendspin.konikvranik`](matrix/service.sendspin.konikvranik/) | Sendspin client for Music Assistant (C++ engine): a thin supervisor that runs the bundled aarch64 `sendspin-daemon`, which plays synchronized audio straight to ALSA. Linux aarch64 only. |
+| [`inputstream.sendspin`](matrix/inputstream.sendspin/) | Binary input stream that feeds the Sendspin PCM ring into Kodi's PAPlayer (visualisations, OSD, lyrics). Pairs with `service.sendspin.konikvranik`. Linux aarch64 only. |
 
-The **master** branch hosts tested releases; the **alpha** branch is for experiments only.
+Everything lives on the **master** branch: after every push a GitHub Action rebuilds the add-on packages and the repository listing.
 
 ## 🧭 How to Add This Repository to Kodi
 
@@ -44,19 +46,6 @@ The **master** branch hosts tested releases; the **alpha** branch is for experim
 
 This repository welcomes contributions! If you have ideas, bug reports, or your own add-on to share, feel free to [open an issue or pull request](https://github.com/konikvranik/kodi_repo).
 
----
-
-## 🧪 Experimental Repository (Alpha)
-
-For early access to work-in-progress or experimental add-ons, you can install the **alpha version** of the repository from the [`alpha` branch](https://github.com/konikvranik/kodi_repo/tree/alpha/repo/zips/repository.konikvranik-alpha):
-
-1. Download and install the current `repository.konikvranik-alpha-<version>.zip` from the link above (**Install from zip file**).
-2. After installation, you can access the experimental repository under **Install from repository**.
-
-> ⚠️ The alpha repository may contain unstable or incomplete add-ons intended for testing purposes only.
-
----
-
 🎬 Thank you for using Kodi and supporting the open-source community!
 
 ---
@@ -72,8 +61,10 @@ Vítejte v oficiálním repozitáři Kodi doplňků *konikvranik*.
 | [`service.cec.server`](matrix/service.cec.server/) | Posílá HDMI-CEC příkazy po síti do CEC rozhraní, ke kterému je Kodi připojeno. Založeno na knihovně [pyCEC](/pyCEC). Pouze x86_64. |
 | [`service.micesink`](matrix/service.micesink/) | Přijímání obrazovky přes Miracast over Infrastructure — kiosk se hlásí jako network display (`_display._tcp` přes avahi) a příchozí stream přehraje Kodim. |
 | [`service.nfo.sync`](matrix/service.nfo.sync/) | Událostní synchronizace `.nfo`: FULL `.nfo` od Sonarru/Radarru převede na identitní formát, takže Kodi scrapuje čerstvá cs-CZ metadata online, opravuje položky bez hodnocení a exportuje knihovnu zpět do `.nfo`. |
+| [`service.sendspin.konikvranik`](matrix/service.sendspin.konikvranik/) | Sendspin klient pro Music Assistant (C++ engine): tenký supervizor, který spouští přibalený aarch64 `sendspin-daemon` hrající synchronizovaný zvuk přímo do ALSA. Pouze Linux aarch64. |
+| [`inputstream.sendspin`](matrix/inputstream.sendspin/) | Binární inputstream, který předává PCM ring Sendspinu do PAPlayeru Kodimu (vizualizace, OSD, lyrics). Patří k `service.sendspin.konikvranik`. Pouze Linux aarch64. |
 
-Větev **master** obsahuje otestované verze, větev **alpha** je jen pro experimenty.
+Vše žije na větvi **master**: po každém pushi GitHub Action přebalí balíčky doplňků a výpis repozitáře.
 
 ## 🧭 Přidání repozitáře do Kodi
 
@@ -108,14 +99,3 @@ Větev **master** obsahuje otestované verze, větev **alpha** je jen pro experi
 ## 🤝 Podílet se na vývoji
 
 Repozitář rád přijme příspěvky! Nápady, hlášení chyb nebo vlastní doplňky můžete přidat přes [issue nebo pull request](https://github.com/konikvranik/kodi_repo).
-
----
-
-## 🧪 Experimentální repozitář (Alpha)
-
-Pro přístup k rozpracovaným a experimentálním doplňkům můžete nainstalovat **alfa verzi** repozitáře z [větve `alpha`](https://github.com/konikvranik/kodi_repo/tree/alpha/repo/zips/repository.konikvranik-alpha):
-
-1. Stáhněte a nainstalujte aktuální `repository.konikvranik-alpha-<verze>.zip` z odkazu výše (**Instalovat z zip souboru**).
-2. Po instalaci najdete experimentální repozitář pod **Instalovat z repozitáře**.
-
-> ⚠️ Alfa repozitář může obsahovat nestabilní nebo nekompletní doplňky určené pouze k testování.

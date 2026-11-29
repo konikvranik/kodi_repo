@@ -23,30 +23,6 @@
 			<icon>icon.png</icon>
 		</assets>
 	</extension>
-</addon><addon id="repository.konikvranik-alpha" name="konikvranik α Repo" version="0.0.2" provider-name="konikvranik">
-	<extension point="xbmc.addon.repository" name="konikvranik α Repo">
-		<dir>
-			<info compressed="false">https://raw.githubusercontent.com/konikvranik/kodi_repo/alpha/repo/zips/addons.xml</info>
-			<checksum>https://raw.githubusercontent.com/konikvranik/kodi_repo/alpha/repo/zips/addons.xml.md5</checksum>
-			<datadir zip="true">https://raw.githubusercontent.com/konikvranik/kodi_repo/alpha/repo/zips/</datadir>
-		</dir>
-		<dir minversion="19.0.0">
-			<info compressed="false">https://raw.githubusercontent.com/konikvranik/kodi_repo/alpha/matrix/zips/addons.xml</info>
-			<checksum>https://raw.githubusercontent.com/konikvranik/kodi_repo/alpha/matrix/zips/addons.xml.md5</checksum>
-			<datadir zip="true">https://raw.githubusercontent.com/konikvranik/kodi_repo/alpha/matrix/zips/</datadir>
-		</dir>
-	</extension>
-	<extension point="xbmc.addon.metadata">
-		<summary>α version Kodi addons by konikvranik</summary>
-		<summary lang="cs">Kodi doplňky od konikvranik (alfa)</summary>
-		<description>Development repository</description>
-		<description lang="cs">Vývojový (alfa) repozitář Kodi doplňků.</description>
-		<disclaimer />
-		<platform>all</platform>
-		<assets>
-			<icon>icon.png</icon>
-		</assets>
-	</extension>
 </addon><addon id="webinterface.default" version="21.x-1.0.1" name="Kodi web interface - Chorus2" provider-name="jez500, Team Kodi">
   <requires>
     <import addon="xbmc.json" version="6.0.0" />
