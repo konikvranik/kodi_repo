@@ -744,7 +744,7 @@ def incremental(monitor):
 
     for movie in query_items('VideoLibrary.GetMovies',
                              ['title', 'file', 'dateadded', 'rating']):
-        key = 'movie:%s' % movie.get('movieid')
+        key = 'movie:%s' % (movie.get('file') or movie.get('movieid'))
         is_new = last < (movie.get('dateadded') or '')
         # pozor: zastaralé položky mají rating 0.0 (z importu FULL nfo),
         # ne None - proto nejen `is None`
@@ -768,7 +768,7 @@ def incremental(monitor):
     for episode in episodes:
         is_new = last < (episode.get('dateadded') or '')
         no_rating = not (episode.get('rating') or 0)
-        key = 'episode:%s' % episode.get('episodeid')
+        key = 'episode:%s' % (episode.get('file') or episode.get('episodeid'))
         if is_new or (no_rating and should_retry(state, key)):
             todo[episode['episodeid']] = (episode, no_rating)
             if no_rating:
